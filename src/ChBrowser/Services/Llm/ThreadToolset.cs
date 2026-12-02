@@ -475,6 +475,31 @@ public sealed class ThreadToolset : IAgentToolset
     public static readonly IReadOnlySet<string> AppControlToolNames =
         new HashSet<string>(StringComparer.Ordinal) { "open_thread_in_app", "open_board_in_app", "open_thread_list_in_app" };
 
+    /// <summary>付いているスレ以外で最後に読み込んだスレ (<see cref="LookupPostsForPopup"/> 用)。</summary>
+    private volatile ThreadContext? _lastOtherContext;
+
+    /// <summary>AI チャットの回答に出てくる <c>&gt;&gt;N</c> のポップアップ・ジャンプ用に、レスを番号で引く。
+    /// 対象のスレは、チャットに付いているスレ。付いていなければ、ツールが最後に読み込んだスレ。
+    /// 引けるスレが無ければ null。番号に該当するレスが無ければ <see cref="AnchorLookup.Posts"/> が空。</summary>
+    public AnchorLookup? LookupPostsForPopup(IReadOnlyList<long> numbers)
+    {
+        var ctx = _attached ?? _lastOtherContext;
+        if (ctx is null) return null;
+        var want  = new HashSet<long>(numbers);
+        var found = new List<AnchorPost>();
+        foreach (var p in ctx.Posts)
+        {
+            if (!want.Contains(p.Number)) continue;
+            var body = CleanBody(p.Body).Trim();
+            if (body.Length > AnchorPopupBodyChars) body = body[..AnchorPopupBodyChars] + "…";
+            found.Add(new AnchorPost(p.Number, p.Name ?? "", p.Id ?? "", p.DateText ?? "", body));
+            if (found.Count >= want.Count) break;
+        }
+        return new AnchorLookup(ctx.Board.Host, ctx.Board.DirectoryName, ctx.ThreadKey, ctx.Title, found);
+    }
+
+    private const int AnchorPopupBodyChars = 3000;
+
     /// <summary>エージェントのエンジンがレス本文をプロンプトに埋め込むための、スレ 1 本分の読み出し
     /// (分割処理 map_thread・多観点 consult の素材)。<paramref name="threadUrl"/> が空ならアタッチ中のスレ。</summary>
     public async Task<(AgentThreadData? Data, string? Error)> LoadThreadForAgentAsync(string? threadUrl, CancellationToken ct)
@@ -546,6 +571,7 @@ public sealed class ThreadToolset : IAgentToolset
                     MarkPostNumber:     null,
                     OwnPostNumbers:     new HashSet<long>(),
                     HasReplyToOwn:      false);
+                _lastOtherContext = ctx;   // アンカーのポップアップ用 (スレに付いていないチャットで「最後に読んだスレ」を引く)
                 return (ctx, null);
             }
         }
@@ -1768,6 +1794,12 @@ public sealed class ThreadToolset : IAgentToolset
 /// <summary>エージェントのエンジンに渡すレス 1 件 (本文はタグを除いた純テキスト)。<paramref name="Parent"/> は構造上の返信先 (reddit の親コメント)。
 /// <paramref name="ReplyTo"/> はスレ表示と同じ規則で求めた返信先すべて (本文のアンカー・構造上の親・引用文の引用先)。無ければ null。</summary>
 public sealed record AgentPost(long Number, string Name, string Id, string Date, string Body, long? Parent, IReadOnlyList<long>? ReplyTo = null);
+
+/// <summary>AI チャットのアンカーのポップアップに出すレス 1 件 (本文はタグを除いた純テキスト)。</summary>
+public sealed record AnchorPost(long Number, string Name, string Id, string Date, string Body);
+
+/// <summary><see cref="ThreadToolset.LookupPostsForPopup"/> の結果 (どのスレのレスか + 見つかったレス)。</summary>
+public sealed record AnchorLookup(string Host, string Directory, string ThreadKey, string Title, IReadOnlyList<AnchorPost> Posts);
 
 /// <summary>エージェントのエンジンに渡すスレ 1 本分 (<see cref="ThreadToolset.LoadThreadForAgentAsync"/>)。</summary>
 public sealed record AgentThreadData(string Title, string BoardName, string ThreadUrl, IReadOnlyList<AgentPost> Posts);

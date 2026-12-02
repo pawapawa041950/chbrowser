@@ -27,9 +27,13 @@
     { type:'notice', text }                            非致命の注記 (中断 / 一部失敗) を本文に追記
     { type:'error',  text }                            現在のバブルを確定しエラーバブルを追加
     { type:'end' }                                     応答確定 (ストリーミングカーソル除去)
+    { type:'anchorPosts', reqId, title, posts:[{number,name,id,date,body}] }
+                                                       anchorHover への返事 (ポップアップの中身。該当なしは posts が空)
   JS → C# メッセージ:
     { type:'openExternal', url }                       バブル内リンクのクリック (= 既定ブラウザで開く要求)
     { type:'cancelSection', id }                       区画の「中止」ボタン
+    { type:'anchorHover', reqId, numbers:[…] }         回答中の >>N にマウスが乗った (レスを引いて anchorPosts で返す)
+    { type:'anchorClick', number }                     回答中の >>N のクリック (スレ表示をそのレスまでスクロール)
     { type:'ready' }                                   シェル初期化完了
 -->
 <html lang="ja">
@@ -224,6 +228,24 @@
   .msg.assistant .body .metrics { margin-top: 6px; color: #aaa; font-size: 10px; line-height: 1.45; }
   .msg.assistant .body .metrics .metrics-line { white-space: nowrap; }
 
+  /* ---- 回答中のアンカー (>>N) とポップアップ ---- */
+  .anc { color: #1565c0; cursor: pointer; text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 2px; }
+  .anc:hover { background: #e3efff; }
+  #anc-popup {
+    position: fixed; z-index: 1000;
+    max-width: min(560px, calc(100vw - 16px)); max-height: 60vh; overflow: auto;
+    box-sizing: border-box; padding: 6px 10px;
+    background: #fffef5; border: 1px solid #b9b08a; border-radius: 4px;
+    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.25);
+    font-size: 12.5px; line-height: 1.5; color: #1a1a1a;
+  }
+  #anc-popup .ap-post + .ap-post { margin-top: 8px; padding-top: 8px; border-top: 1px dashed #cfc8a8; }
+  #anc-popup .ap-head { color: #555; font-size: 11.5px; margin-bottom: 2px; }
+  #anc-popup .ap-head .ap-num { color: #1565c0; font-weight: 700; margin-right: 6px; }
+  #anc-popup .ap-head .ap-name { color: #2e7d32; font-weight: 600; margin-right: 6px; }
+  #anc-popup .ap-body { white-space: pre-wrap; overflow-wrap: anywhere; }
+  #anc-popup .ap-none { color: #888; }
+
   /* ---- ツール呼び出し行 ---- */
   .msg.assistant .body .tool-call-line {
     margin: 6px 0;
@@ -360,13 +382,16 @@
 
     if (m.kind === "think") {
       if (!node || node._k !== "think") { node = makeThink(); putAt(cont, arr, idx, node); }
-      node.querySelector(".think-body").innerHTML = m.html || "";
+      var tb = node.querySelector(".think-body");
+      tb.innerHTML = m.html || "";
+      linkifyAnchors(tb);
     } else if (m.kind === "tool") {
       var fresh = makeTool(m.label || "", !!m.failed);
       putAt(cont, arr, idx, fresh);
     } else { // text
       if (!node || node._k !== "text") { node = el("div", "seg"); node._k = "text"; putAt(cont, arr, idx, node); }
       node.innerHTML = m.html || "";
+      linkifyAnchors(node);
     }
     scrollToBottom();
   }
@@ -448,7 +473,7 @@
       if (s.cancelBtn.parentNode) s.cancelBtn.parentNode.removeChild(s.cancelBtn);
       s.cancelBtn = null;
     }
-    if (m.finding) { s.find.style.display = ""; s.find.textContent = m.finding; }
+    if (m.finding) { s.find.style.display = ""; s.find.textContent = m.finding; linkifyAnchors(s.find); }
     delete chSegs["sec:" + m.id];      // 以後この区画のセグメントは来ない (C# 側もチャネルを外す)
     scrollToBottom();
   }
@@ -497,9 +522,145 @@
     scrollToBottom();
   }
 
+  // ---- 回答中のアンカー (>>N / >>N-M) ----
+  // 文字の中の >>N を span.anc にする。マウスを乗せると C# にレスを問い合わせてポップアップを出し、
+  // クリックでスレ表示をそのレスまでスクロールさせる。対象のスレは C# 側が決める (付いているスレ / 最後に読んだスレ)。
+  var ANCHOR_RE = /(?:>>|＞＞)(\d{1,12})(?:\s*[-〜~]\s*(?:>>|＞＞)?(\d{1,12}))?/g;
+  var MAX_RANGE = 20;   // 範囲アンカーで一度に出すレス数の上限
+
+  function linkifyAnchors(root) {
+    if (!root) return;
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode: function (t) {
+        if (t.nodeValue.indexOf(">>") < 0 && t.nodeValue.indexOf("＞＞") < 0) return NodeFilter.FILTER_REJECT;
+        for (var p = t.parentNode; p && p !== root; p = p.parentNode) {
+          var tag = p.nodeName;
+          if (tag === "A" || tag === "PRE" || (p.classList && p.classList.contains("anc"))) return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+    var targets = [], t;
+    while ((t = walker.nextNode())) targets.push(t);
+    for (var i = 0; i < targets.length; i++) {
+      var text = targets[i].nodeValue, last = 0, m, frag = null;
+      ANCHOR_RE.lastIndex = 0;
+      while ((m = ANCHOR_RE.exec(text))) {
+        if (!frag) frag = document.createDocumentFragment();
+        if (m.index > last) frag.appendChild(document.createTextNode(text.slice(last, m.index)));
+        var a = el("span", "anc");
+        a.textContent = m[0];
+        a.setAttribute("data-n", m[1]);
+        if (m[2]) a.setAttribute("data-m", m[2]);
+        frag.appendChild(a);
+        last = m.index + m[0].length;
+      }
+      if (!frag) continue;
+      if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+      targets[i].parentNode.replaceChild(frag, targets[i]);
+    }
+  }
+
+  function anchorNumbers(a) {
+    var n = parseInt(a.getAttribute("data-n"), 10), m = parseInt(a.getAttribute("data-m") || "", 10);
+    if (!(n > 0)) return [];
+    if (!(m > n)) return [n];
+    var out = [];
+    for (var x = n; x <= m && out.length < MAX_RANGE; x++) out.push(x);
+    return out;
+  }
+
+  var popupEl = null, popupAnchor = null, popupReq = 0, showTimer = 0, hideTimer = 0;
+  var SHOW_DELAY_MS = 150, HIDE_DELAY_MS = 250;
+
+  function hidePopup() {
+    clearTimeout(showTimer); clearTimeout(hideTimer);
+    popupReq++;                      // 返事待ちがあっても捨てる
+    popupAnchor = null;
+    if (popupEl && popupEl.parentNode) popupEl.parentNode.removeChild(popupEl);
+    popupEl = null;
+  }
+  function scheduleHide() { clearTimeout(hideTimer); hideTimer = setTimeout(hidePopup, HIDE_DELAY_MS); }
+
+  function requestPopup(a) {
+    var numbers = anchorNumbers(a);
+    if (!numbers.length || !(window.chrome && window.chrome.webview)) return;
+    popupAnchor = a;
+    var reqId = ++popupReq;
+    window.chrome.webview.postMessage({ type: "anchorHover", reqId: reqId, numbers: numbers });
+  }
+
+  function anchorPosts(m) {
+    if (m.reqId !== popupReq || !popupAnchor || !document.body.contains(popupAnchor)) return;
+    if (popupEl && popupEl.parentNode) popupEl.parentNode.removeChild(popupEl);
+    var pop = el("div"); pop.id = "anc-popup";
+    var posts = m.posts || [];
+    if (!posts.length) {
+      var none = el("div", "ap-none"); none.textContent = "該当するレスが見つかりません";
+      pop.appendChild(none);
+    }
+    for (var i = 0; i < posts.length; i++) {
+      var p = posts[i];
+      var row = el("div", "ap-post");
+      var head = el("div", "ap-head");
+      var num = el("span", "ap-num"); num.textContent = String(p.number);
+      head.appendChild(num);
+      if (p.name) { var nm = el("span", "ap-name"); nm.textContent = p.name; head.appendChild(nm); }
+      var rest = [];
+      if (p.date) rest.push(p.date);
+      if (p.id) rest.push("ID:" + p.id);
+      if (rest.length) head.appendChild(document.createTextNode(rest.join(" ")));
+      var body = el("div", "ap-body"); body.textContent = p.body || "";
+      row.appendChild(head); row.appendChild(body);
+      pop.appendChild(row);
+    }
+    pop.addEventListener("mouseenter", function () { clearTimeout(hideTimer); });
+    pop.addEventListener("mouseleave", scheduleHide);
+    document.body.appendChild(pop);
+    popupEl = pop;
+
+    // アンカーの下に出す。下に収まらなければ上へ。左右は画面内に収める。
+    var r = popupAnchor.getBoundingClientRect(), pr = pop.getBoundingClientRect();
+    var left = Math.max(8, Math.min(r.left, window.innerWidth - pr.width - 8));
+    var top = r.bottom + 4;
+    if (top + pr.height > window.innerHeight - 4) {
+      var above = r.top - pr.height - 4;
+      top = above >= 4 ? above : Math.max(4, window.innerHeight - pr.height - 4);
+    }
+    pop.style.left = left + "px"; pop.style.top = top + "px";
+  }
+
+  document.addEventListener("mouseover", function (e) {
+    var a = e.target && e.target.closest ? e.target.closest(".anc") : null;
+    if (!a) return;
+    clearTimeout(hideTimer);
+    if (a === popupAnchor) return;
+    clearTimeout(showTimer);
+    showTimer = setTimeout(function () { requestPopup(a); }, SHOW_DELAY_MS);
+  });
+  document.addEventListener("mouseout", function (e) {
+    var a = e.target && e.target.closest ? e.target.closest(".anc") : null;
+    if (!a) return;
+    clearTimeout(showTimer);
+    scheduleHide();
+  });
+  window.addEventListener("scroll", function () { if (popupEl) hidePopup(); }, { passive: true });
+
   // バブル内リンクのクリックは WebView2 内で遷移させず、C# に「既定ブラウザで開いて」と依頼する。
   // (think の <details> はネイティブ toggle がそのまま効く — ノードを作り替えないので握り潰されない。)
   document.addEventListener("click", function (e) {
+    var anc = e.target && e.target.closest ? e.target.closest(".anc") : null;
+    if (anc) {
+      // >>N のクリック: スレ表示をそのレスまでスクロール (文字を選択中なら何もしない)
+      var sel = window.getSelection ? String(window.getSelection()) : "";
+      var n = parseInt(anc.getAttribute("data-n"), 10);
+      if (!sel && n > 0 && window.chrome && window.chrome.webview) {
+        e.preventDefault();
+        hidePopup();
+        window.chrome.webview.postMessage({ type: "anchorClick", number: n });
+      }
+      return;
+    }
     var a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
     if (!a) return;
     e.preventDefault();
@@ -527,6 +688,7 @@
         case "notice":      notice(m); break;
         case "error":       errorMsg(m.text || ""); break;
         case "end":         endTurn(); break;
+        case "anchorPosts": anchorPosts(m); break;
       }
     });
     window.chrome.webview.postMessage({ type: "ready" });

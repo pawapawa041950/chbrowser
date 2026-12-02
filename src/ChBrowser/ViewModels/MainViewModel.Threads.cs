@@ -643,7 +643,11 @@ public sealed partial class MainViewModel
         var toolset = BuildToolsetForTab(tab);
         var title   = ResolveAiChatTitle(tab);
         var guide   = AiBoardGuide?.Load() ?? "";   // 開くたびに最新の説明テキストを読み込む
-        var vm      = new AiChatViewModel(_llmClient, title, toolset, CurrentConfig, guide);
+        var vm      = new AiChatViewModel(_llmClient, title, toolset, CurrentConfig, guide)
+        {
+            // 回答中の >>N のクリック: スレ表示をそのレスまでスクロール (閉じていれば開く)
+            OpenThreadAtPost = (host, dir, key, number) => OpenThreadByUrlAsync(host, dir, key, number),
+        };
         var window       = new ChBrowser.Views.AiChatWindow(vm, System.Windows.Application.Current?.MainWindow, Shortcuts);
         _aiChatWindow    = window;
         _aiChatViewModel = vm;

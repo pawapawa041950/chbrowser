@@ -106,7 +106,8 @@ public partial class AiChatWindow : Window
     }
 
     /// <summary>シェル (ai-chat.html) からのメッセージ受信。
-    /// 'ready' でキューを流し、'openExternal' でリンクを既定ブラウザに渡す。</summary>
+    /// 'ready' でキューを流し、'openExternal' でリンクを既定ブラウザに渡す。
+    /// 'anchorHover' / 'anchorClick' は回答中の >>N のポップアップとスレ表示へのジャンプ。</summary>
     private void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
         try
@@ -140,11 +141,37 @@ public partial class AiChatWindow : Window
                 var id = doc.RootElement.TryGetProperty("id", out var i) ? i.GetString() : null;
                 if (!string.IsNullOrEmpty(id)) _vm.CancelSection(id);
             }
+            else if (type == "anchorHover")
+            {
+                // 回答中の >>N にマウスが乗った: レスを引いてポップアップの中身を返す
+                var reqId   = doc.RootElement.TryGetProperty("reqId", out var r) && r.TryGetInt32(out var rv) ? rv : 0;
+                var numbers = new List<long>();
+                if (doc.RootElement.TryGetProperty("numbers", out var ns) && ns.ValueKind == JsonValueKind.Array)
+                    foreach (var n in ns.EnumerateArray())
+                        if (n.TryGetInt64(out var v) && numbers.Count < 20) numbers.Add(v);
+                var found = numbers.Count > 0 ? _vm.LookupAnchorPosts(numbers) : null;
+                var posts = new List<object>();
+                if (found is not null)
+                    foreach (var p in found.Posts)
+                        posts.Add(new { number = p.Number, name = p.Name, id = p.Id, date = p.Date, body = p.Body });
+                PostToShell(new { type = "anchorPosts", reqId, title = found?.Title ?? "", posts });
+            }
+            else if (type == "anchorClick")
+            {
+                if (doc.RootElement.TryGetProperty("number", out var n) && n.TryGetInt64(out var number))
+                    _ = JumpToAnchorAsync(number);
+            }
         }
         catch (Exception ex)
         {
             Debug.WriteLine($"[AiChatWindow] message handling failed: {ex.Message}");
         }
+    }
+
+    private async Task JumpToAnchorAsync(long number)
+    {
+        try { await _vm.JumpToAnchorPostAsync(number).ConfigureAwait(true); }
+        catch (Exception ex) { Debug.WriteLine($"[AiChatWindow] jump to post failed: {ex.Message}"); }
     }
 
     /// <summary>WebView2 内からの新規ウィンドウ要求は出さず、外部ブラウザに委譲する (= 安全策)。

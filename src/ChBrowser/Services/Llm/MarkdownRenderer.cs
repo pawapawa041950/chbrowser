@@ -109,7 +109,20 @@ internal static class MarkdownRenderer
     /// (= <see cref="DisableHtml"/> 済みなので raw HTML はリテラル化され XSS 安全)。think/tool マーカーは
     /// 含まない素の markdown 前提 (= 構造は <see cref="TranscriptStreamer"/> 側でセグメント化済み)。</summary>
     internal static string RenderMarkdownBlock(string md)
-        => string.IsNullOrEmpty(md) ? "" : Markdown.ToHtml(md, Pipeline);
+        => string.IsNullOrEmpty(md) ? "" : Markdown.ToHtml(ProtectAnchors(md), Pipeline);
+
+    /// <summary>行頭 (箇条書きの記号の直後を含む) のレスアンカー <c>&gt;&gt;N</c> が markdown の引用 (blockquote) と解釈されて
+    /// 記号ごと消えるのを防ぐ。<c>&gt;&gt;</c> をエスケープして文字として残す (AI チャットの画面がアンカーとして拾う)。
+    /// コードブロックを含むテキストは触らない (エスケープの記号がそのまま見えてしまうため)。</summary>
+    private static string ProtectAnchors(string md)
+    {
+        if (md.IndexOf(">>", StringComparison.Ordinal) < 0 || md.Contains("```")) return md;
+        return LineStartAnchorRe.Replace(md, "$1" + EscapedAnchor);
+    }
+
+    private static readonly string EscapedAnchor = new string(new[] { (char)92, '>', (char)92, '>' });
+    private static readonly Regex LineStartAnchorRe = new(
+        @"^([ \t]*(?:(?:[-*+]|\d{1,3}[.)])[ \t]+)?)>>(?=\d)", RegexOptions.Multiline | RegexOptions.Compiled);
 
     /// <summary>HTML の <c>&lt;summary&gt;</c> 等に安全に埋め込むためのエスケープ。</summary>
     private static string EscapeHtml(string s)
@@ -202,13 +215,13 @@ internal static class MarkdownRenderer
             var (kind, pos) = FindNextBoundary(s, i);
             if (kind == BoundaryKind.None)
             {
-                sb.Append(Markdown.ToHtml(s.Substring(i), Pipeline));
+                sb.Append(Markdown.ToHtml(ProtectAnchors(s.Substring(i)), Pipeline));
                 break;
             }
 
             // boundary 直前までを通常 markdown として描画。
             if (pos > i)
-                sb.Append(Markdown.ToHtml(s.Substring(i, pos - i), Pipeline));
+                sb.Append(Markdown.ToHtml(ProtectAnchors(s.Substring(i, pos - i)), Pipeline));
 
             switch (kind)
             {

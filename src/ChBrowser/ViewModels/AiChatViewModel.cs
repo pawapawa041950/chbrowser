@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Text;
+using System.Threading.Tasks;
 using ChBrowser.Models;
 using ChBrowser.Services.Agent;
 using ChBrowser.Services.Llm;
@@ -93,6 +95,25 @@ public sealed partial class AiChatViewModel : ObservableObject
     }
 
     partial void OnInputTextChanged(string value) => SendCommand.NotifyCanExecuteChanged();
+
+    // ---- 回答中のアンカー (>>N) ----
+
+    /// <summary>スレを開いて指定のレスまでスクロールする処理 (host, directory, threadKey, レス番号)。MainViewModel が差し込む。</summary>
+    public Func<string, string, string, long, Task>? OpenThreadAtPost { get; set; }
+
+    /// <summary>回答中の <c>&gt;&gt;N</c> にマウスを乗せたときのポップアップ用に、レスを引く。
+    /// 対象のスレは、このチャットに付いているスレ (無ければ Agent が最後に読んだスレ)。引けなければ null。</summary>
+    public AnchorLookup? LookupAnchorPosts(IReadOnlyList<long> numbers)
+        => _threadToolset?.LookupPostsForPopup(numbers);
+
+    /// <summary>回答中の <c>&gt;&gt;N</c> のクリック: スレ表示でそのレスまでスクロールする (スレが閉じていれば開く)。
+    /// 該当するレスが無ければ何もしない。</summary>
+    public async Task JumpToAnchorPostAsync(long number)
+    {
+        var found = _threadToolset?.LookupPostsForPopup(new[] { number });
+        if (found is null || found.Posts.Count == 0 || OpenThreadAtPost is null) return;
+        await OpenThreadAtPost(found.Host, found.Directory, found.ThreadKey, number).ConfigureAwait(true);
+    }
 
     /// <summary>このチャットの context を別スレに切り替える。会話 (Strategist の履歴) と archive は維持し、
     /// 共有ツール土台のスレッドだけ差し替える (= 「前の会話を引き継いで別スレ質問できる」UX)。
