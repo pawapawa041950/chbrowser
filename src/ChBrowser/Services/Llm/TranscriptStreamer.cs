@@ -31,10 +31,15 @@ public sealed class TranscriptStreamer
 
     // ---- ターン / 構造イベント (即時送出) ----
 
+    /// <summary>バブル開始。work / body チャネルだけ捨てる。<c>sec:*</c> は残す
+    /// (= 前のバブルで開いた区画がバックグラウンドで更新され続けるため。完了時に <see cref="SectionComplete"/> で外す)。</summary>
     public void Begin()
     {
-        _channels.Clear();
-        _dirty.Clear();
+        foreach (var id in new[] { "work", "body" })
+        {
+            _channels.Remove(id);
+            _dirty.Remove(id);
+        }
         _send(new { type = "begin" });
     }
 
@@ -45,16 +50,21 @@ public sealed class TranscriptStreamer
         _send(new { type = "plan", items = arr });
     }
 
-    public void BeginSection(string id, string title)
+    /// <summary>区画を開く。<paramref name="cancellable"/> なら JS 側が見出しに「中止」ボタンを付ける。</summary>
+    public void BeginSection(string id, string title, bool cancellable = false)
     {
         Ch("sec:" + id); // チャネルを確保 (空でも存在させる)
-        _send(new { type = "section", id, title });
+        _send(new { type = "section", id, title, cancellable });
     }
+
+    /// <summary>区画見出しに添える短い状態 (空文字で消す)。即時送出。</summary>
+    public void SectionNote(string id, string text) => _send(new { type = "sectionNote", id, text = text ?? "" });
 
     public void SectionComplete(string id, string status, string finding)
     {
         FlushChannel("sec:" + id);              // 区画本文の保留分を先に反映
         _dirty.Remove("sec:" + id);
+        _channels.Remove("sec:" + id);          // 完了した区画は以後更新されないので溜め込まない
         _send(new { type = "sectionDone", id, status, finding });
     }
 

@@ -21,8 +21,24 @@ public sealed partial class AiChatViewModel : IAgentHost
     private TranscriptStreamer? _streamer;
     private TranscriptStreamer  Streamer => _streamer ??= new TranscriptStreamer(o => AssistantEvent?.Invoke(o));
 
+    /// <summary>区画 id の採番。会話全体で一意にするため <see cref="IAgentHost.Begin"/> でリセットしない
+    /// (= 前のバブルの区画がバックグラウンドで更新され続けるので、id が被ると混ざる)。</summary>
     private int  _hostSectionCounter;
     private long _hostLastRenderTick;
+
+    /// <summary>バブルの世代番号。<see cref="IAgentHost.Begin"/> ごとに進める。区画は開いたときの世代を持ち、
+    /// 世代が違う (= 前のバブルの区画が後から更新された) ときは今のバブルの作業バーのカウンタに触らない。</summary>
+    private int _hostBubbleGen;
+
+    /// <summary>バブルが開いているか (<see cref="IAgentHost.Begin"/> 〜 End / Error)。閉じた後に同じ世代の区画が
+    /// 進んだときは、作業バーのラベルを「思考工程」のまま数だけ更新する。</summary>
+    private bool _hostBubbleOpen;
+
+    /// <summary>中止できる区画: 区画 id → cancel。<see cref="HostWorkSection.Complete"/> で外す。UI スレッドからのみ触る。</summary>
+    private readonly Dictionary<string, Action> _hostSectionCancels = new(StringComparer.Ordinal);
+
+    /// <summary>ターンが動いておらず、バックグラウンドの作業だけ残っているときのステータス文言の接頭辞。</summary>
+    private const string BackgroundJobsMessagePrefix = "バックグラウンドで ";
 
     // 計測 (回答欄末尾に TTFT / 推論 / 合計 / token/s / 総トークンを表示する)。
     private readonly ChBrowser.Services.Llm.AgentTurnMetrics _turnMetrics = new();
@@ -55,10 +71,11 @@ public sealed partial class AiChatViewModel : IAgentHost
     private int _hostToolUses;       // ツール使用回数 (= ToolMarker の発火数)
 
     /// <summary>作業バー文言を組み立てて更新する。<paramref name="finished"/> でラベルを「思考工程」に切替える。
-    /// 総タスク数は「宣言済み plan 数」と「実際に開始した区画数」の大きい方 (= fast-path で plan が無くても出る)。</summary>
+    /// 総タスク数は「宣言済み plan 数」と「実際に開始した区画数」の大きい方 (= fast-path で plan が無くても出る)。
+    /// バブルが閉じた後 (= バックグラウンドの作業が同じバブルの区画を進めた) も「思考工程」のまま数だけ更新する。</summary>
     private void HostUpdateSummary(bool finished)
     {
-        var label = finished ? "思考工程" : "作業中…";
+        var label = finished || !_hostBubbleOpen ? "思考工程" : "作業中…";
         var total = System.Math.Max(_hostSectionsBegun, _hostPlanCount);
         Streamer.Summary($"{label}　タスク {_hostTaskDone}/{total}　ツール使用回数 {_hostToolUses}");
     }
@@ -74,7 +91,8 @@ public sealed partial class AiChatViewModel : IAgentHost
 
     void IAgentHost.Begin()
     {
-        _hostSectionCounter = 0;
+        _hostBubbleGen++;   // 区画 id (_hostSectionCounter) は会話全体で一意にするためリセットしない
+        _hostBubbleOpen = true;
         _hostLastRenderTick = 0;
         _hostTaskDone = _hostSectionsBegun = _hostPlanCount = _hostToolUses = 0;
         // 計測リセット + LlmClient に集計先を設定。
@@ -97,13 +115,49 @@ public sealed partial class AiChatViewModel : IAgentHost
 
     void IAgentHost.RollbackWork(int checkpoint) => Streamer.RollbackWork(checkpoint);
 
-    IWorkSection IAgentHost.BeginWorkSection(string title)
+    IWorkSection IAgentHost.BeginWorkSection(string title, Action? cancel)
     {
         var id = "s" + (++_hostSectionCounter);
         _hostSectionsBegun++;
-        Streamer.BeginSection(id, title);
+        if (cancel is not null) _hostSectionCancels[id] = cancel;
+        Streamer.BeginSection(id, title, cancellable: cancel is not null);
         HostUpdateSummary(false);
-        return new HostWorkSection(this, id);
+        return new HostWorkSection(this, id, _hostBubbleGen);
+    }
+
+    /// <summary>区画の「中止」ボタン (ai-chat.html の cancelSection)。中止できる区画なら cancel を呼ぶ。</summary>
+    public void CancelSection(string id)
+    {
+        if (string.IsNullOrEmpty(id) || !_hostSectionCancels.TryGetValue(id, out var cancel)) return;
+        try { cancel(); }
+        catch { /* 中止の失敗で UI を落とさない */ }
+    }
+
+    /// <summary>直近の <see cref="IAgentHost.BusyChanged"/> で通知されたバックグラウンドの作業数。
+    /// End / Error でステータスを消すとき、作業が残っていればその文言に戻すために使う。</summary>
+    private int _hostRunningJobs;
+
+    private static string HostBackgroundJobsMessage(int runningJobs)
+        => $"{BackgroundJobsMessagePrefix}{runningJobs} 件の作業を実行中…";
+
+    /// <summary>ターン終了時のステータス: バックグラウンドの作業が残っていればその文言、無ければ空。</summary>
+    private string HostIdleStatus() => _hostRunningJobs > 0 ? HostBackgroundJobsMessage(_hostRunningJobs) : "";
+
+    void IAgentHost.BusyChanged(bool turnRunning, int runningJobs)
+    {
+        _hostRunningJobs = runningJobs;
+        IsRunning = turnRunning || runningJobs > 0;
+        if (!turnRunning && runningJobs > 0)
+        {
+            StatusMessage = HostBackgroundJobsMessage(runningJobs);
+        }
+        else if (!turnRunning && runningJobs <= 0)
+        {
+            // 自分が出した文言 (または停止中の文言) が残っているときだけ消す (他のステータスは残す)
+            var cur = StatusMessage ?? "";
+            if (cur == StoppingMessage || cur.StartsWith(BackgroundJobsMessagePrefix, StringComparison.Ordinal))
+                StatusMessage = "";
+        }
     }
 
     void IAgentHost.PlanUpdated(PlanView plan)
@@ -139,7 +193,8 @@ public sealed partial class AiChatViewModel : IAgentHost
         HostUpdateSummary(true);  // ラベルを「思考工程」に
         HostEmitMetrics();
         Streamer.Error(text);     // FlushAll + error イベント (JS が現バブル確定 + エラーバブル追加)
-        StatusMessage = "";
+        _hostBubbleOpen = false;
+        StatusMessage = HostIdleStatus();
     }
 
     void IAgentHost.End()
@@ -147,32 +202,45 @@ public sealed partial class AiChatViewModel : IAgentHost
         HostUpdateSummary(true);  // ラベルを「思考工程」に
         HostEmitMetrics();
         Streamer.End();           // FlushAll + end イベント
-        StatusMessage = "";
+        _hostBubbleOpen = false;
+        StatusMessage = HostIdleStatus();   // バックグラウンドの作業が残っていればその表示に戻す
     }
 
     /// <summary>1 タスク = 1 区画。自分の section id にだけ書き込むので、並列実行で複数 Worker が
-    /// 同時にストリームしてもログが混ざらない (B5)。</summary>
+    /// 同時にストリームしてもログが混ざらない (B5)。
+    ///
+    /// <para>区画は開いたバブルが確定した後や次のバブルが始まった後も更新され続けることがある (バックグラウンドの作業)。
+    /// そのときは表示だけ更新し、今のバブルの作業バーのカウンタ (<see cref="_gen"/> が違う) には触らない。</para></summary>
     private sealed class HostWorkSection : IWorkSection
     {
         private readonly AiChatViewModel _vm;
         private readonly string          _id;
+        private readonly int             _gen;   // 区画を開いたときのバブル世代
 
-        public HostWorkSection(AiChatViewModel vm, string id) { _vm = vm; _id = id; }
+        public HostWorkSection(AiChatViewModel vm, string id, int gen) { _vm = vm; _id = id; _gen = gen; }
+
+        /// <summary>この区画が今のバブルのものか (= 作業バーのカウンタに数えてよいか)。</summary>
+        private bool IsCurrentBubble => _gen == _vm._hostBubbleGen;
 
         public void Stream(string deltaMd)
         {
-            _vm.HostMarkFirstDelta();
+            if (IsCurrentBubble && _vm._hostBubbleOpen) _vm.HostMarkFirstDelta();
             _vm.Streamer.SectionText(_id, deltaMd);
             _vm.HostFlush(false);
         }
 
         public void ToolMarker(string label, bool failed)
         {
-            _vm._hostToolUses++;
             _vm.Streamer.SectionTool(_id, label, failed);
-            _vm.HostUpdateSummary(false);
+            if (IsCurrentBubble)
+            {
+                _vm._hostToolUses++;
+                _vm.HostUpdateSummary(false);
+            }
             _vm.HostFlush(false);
         }
+
+        public void Note(string text) => _vm.Streamer.SectionNote(_id, text ?? "");
 
         public void Complete(TaskOutcome status, string finding)
         {
@@ -182,9 +250,13 @@ public sealed partial class AiChatViewModel : IAgentHost
                 TaskOutcome.Partial => "partial",
                 _                   => "failed",
             };
-            _vm._hostTaskDone++;
+            _vm._hostSectionCancels.Remove(_id);
             _vm.Streamer.SectionComplete(_id, s, finding);
-            _vm.HostUpdateSummary(false);
+            if (IsCurrentBubble)
+            {
+                _vm._hostTaskDone++;
+                _vm.HostUpdateSummary(false);
+            }
         }
     }
 }

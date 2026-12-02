@@ -52,14 +52,12 @@
                           SelectedValue="{Binding WorkerLlmProfileId, Mode=TwoWay}" Width="320" HorizontalAlignment="Left" Margin="0,0,0,6" />
         </StackPanel>
 
-        <!-- 並列実行 -->
+        <!-- 並列実行 (同時実行数は LLM プロファイルの「同時実行数」だけで決まる。旧「並列実行を許可する」は廃止) -->
         <Separator Margin="0,16,0,12" />
-        <CheckBox Content="作業モデルの並列実行を許可する"
-                  IsChecked="{Binding AllowParallelWorkers, Mode=TwoWay}"
-                  Margin="0,0,0,4" />
         <TextBlock TextWrapping="Wrap" Foreground="#666" FontSize="11" Margin="0,0,0,8">
-            複数の作業を同時に実行して高速化します。クラウドのモデルを利用している場合は ON を推奨します。
-            ローカルのモデルの場合、同時実行に強い環境を組んだことがわかっている方以外は OFF にしてください。
+            複数の作業は、設定 → LLM のプロファイルの『同時実行数』の範囲で同時に実行されます。
+            戦略検討モデルと作業モデルが同じプロファイルのときは、戦略検討用に 1 つ空けるため、作業が同時に動くのは『同時実行数 − 1』本です
+            (同時実行数が 1〜2 のときは 1 本ずつ)。
         </TextBlock>
 
         <TextBlock TextWrapping="Wrap" Foreground="#999" FontSize="11" Margin="0,0,0,0">

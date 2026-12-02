@@ -1,7 +1,5 @@
 using System;
 using System.Text;
-using System.Threading;
-using System.Threading.Tasks;
 using ChBrowser.Models;
 using ChBrowser.Services.Agent;
 using ChBrowser.Services.Llm;
@@ -15,8 +13,13 @@ namespace ChBrowser.ViewModels;
 /// 3 レイヤーエージェント (<see cref="NewAgentEngine"/>: Strategist / Worker / ToolRuntime) を駆動する。
 ///
 /// <para>表示は <see cref="IAgentHost"/> 実装 (partial: <c>AiChatViewModel.AgentHost.cs</c>) 経由で
-/// WebView2 シェル (ai-chat.html) へ。1 ユーザ送信 = 1 バブル。会話 (Strategist の履歴) と finding は
+/// WebView2 シェル (ai-chat.html) へ。1 ターン = 1 バブル。会話 (Strategist の履歴) と finding は
 /// エンジンインスタンス内でターンを跨いで保持される (= ウィンドウを閉じない限り維持)。</para>
+///
+/// <para>送信は <see cref="IAgentEngine.Submit"/> に渡すだけですぐ戻る。ターンの実行中でも送信でき、
+/// そのときエンジンは実行中の作業をバックグラウンドに回して新しい発言を先に処理する。バックグラウンドの作業が
+/// 終わるとエンジンが自分でターンを始める (= ユーザ発言なしでバブルが増える)。前のバブルで開いた区画は、
+/// バブル確定後も更新され続けることがある。「停止」はターンとバックグラウンドの作業をすべて中断する。</para>
 /// </summary>
 public sealed partial class AiChatViewModel : ObservableObject
 {
@@ -43,7 +46,8 @@ public sealed partial class AiChatViewModel : ObservableObject
     /// <summary>応答待ち / エラー等の一時ステータス。空ならステータス行は出さない。</summary>
     [ObservableProperty] private string _statusMessage = "";
 
-    public IAsyncRelayCommand SendCommand { get; }
+    /// <summary>送信。ターンの実行中でも押せる (CanExecute は「入力が空でない」だけ)。</summary>
+    public IRelayCommand SendCommand { get; }
 
     // ---- Window (WebView2 シェル) が購読する表示更新イベント (すべて UI スレッド上で発火) ----
     /// <summary>ユーザ発言を 1 件追加 (プレーンテキスト)。</summary>
@@ -78,10 +82,9 @@ public sealed partial class AiChatViewModel : ObservableObject
             llm:                _llmClient,
             strategistSettings: LlmSettings.StrategistFromConfig(config),
             workerSettings:     LlmSettings.WorkerFromConfig(config),
-            contextPreamble:    BuildAgentContextPreamble(),
-            allowParallel:      config.AllowParallelWorkers);
+            contextPreamble:    BuildAgentContextPreamble());
 
-        SendCommand = new AsyncRelayCommand(SendAsync, () => !string.IsNullOrWhiteSpace(InputText));
+        SendCommand = new RelayCommand(Send, () => !string.IsNullOrWhiteSpace(InputText));
 
         // モデル未設定なら、送信前に気づけるよう最初に案内を出す (Strategist 設定 = 空なら LLM 連携にフォールバック)。
         var s = LlmSettings.StrategistFromConfig(config);
@@ -146,44 +149,31 @@ public sealed partial class AiChatViewModel : ObservableObject
         return sb.ToString();
     }
 
-    /// <summary>入力欄の内容を 1 ターンとしてエンジンに渡す。実行中は <see cref="SendCommand"/> が
-    /// CanExecute=false になり再入は防がれる。</summary>
-    private async Task SendAsync()
+    /// <summary>入力欄の内容をエンジンに渡す (すぐ戻る。進行は <see cref="IAgentHost"/> 経由で流れてくる)。
+    /// ターンの実行中でも呼べる (= エンジンが実行中の作業をバックグラウンドに回してこの発言を先に処理する)。</summary>
+    private void Send()
     {
         var userText = (InputText ?? "").Trim();
         if (userText.Length == 0) return;
 
         InputText = "";
         UserMessageAdded?.Invoke(userText);   // ユーザ発言バブル
-        using var cts = new CancellationTokenSource();
-        _turnCts  = cts;
-        IsRunning = true;
-        try
-        {
-            await _engine.RunTurnAsync(userText, cts.Token).ConfigureAwait(true);
-        }
-        finally
-        {
-            _turnCts  = null;
-            IsRunning = false;
-            if (cts.IsCancellationRequested && StatusMessage == StoppingMessage) StatusMessage = "";
-        }
+        _engine.Submit(userText);
     }
 
-    /// <summary>実行中のターンの中断 (= 「停止」ボタン)。</summary>
-    private CancellationTokenSource? _turnCts;
-
-    /// <summary>ターンを実行中か (「停止」ボタンの表示 / 有効)。</summary>
+    /// <summary>ターンの実行中か、バックグラウンドの作業が残っているか (「停止」ボタンの表示 / 有効)。
+    /// エンジンからの <see cref="IAgentHost.BusyChanged"/> で更新する。</summary>
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(StopCommand))]
     private bool _isRunning;
 
-    /// <summary>「停止」ボタン: 実行中の LLM 呼び出し / Worker を中断する (会話は次の送信で続けられる)。</summary>
+    /// <summary>「停止」ボタン: 実行中のターンとバックグラウンドの作業をすべて中断する (会話は次の送信で続けられる)。</summary>
     [RelayCommand(CanExecute = nameof(IsRunning))]
     private void Stop()
     {
-        _turnCts?.Cancel();
+        // 先に文言を出す (= Stop 内で同期的に BusyChanged(false, 0) が来たらそこで消える)
         StatusMessage = StoppingMessage;
+        _engine.Stop();
     }
 
     private const string StoppingMessage = "中断しています…";

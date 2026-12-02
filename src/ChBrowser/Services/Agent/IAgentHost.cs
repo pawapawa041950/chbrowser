@@ -26,8 +26,14 @@ public interface IAgentHost
     /// <summary><see cref="WorkCheckpoint"/> で得た位置まで作業エリアを巻き戻す。</summary>
     void RollbackWork(int checkpoint);
 
-    /// <summary>dispatch_task 1 件 = 折りたたみ区画を開く (並列で複数可)。</summary>
-    IWorkSection BeginWorkSection(string title);
+    /// <summary>作業 1 件 (Worker のタスク・分割処理・多観点の 1 案) = 折りたたみ区画を開く (並列で複数可)。
+    /// 区画はバブルを閉じた後も更新され続けることがある (バックグラウンドで続く作業)。
+    /// <paramref name="cancel"/> を渡すと、区画に「中止」の操作が付く。</summary>
+    IWorkSection BeginWorkSection(string title, System.Action? cancel = null);
+
+    /// <summary>エンジンの稼働状況が変わった (ターンの開始 / 終了、バックグラウンドの作業の増減)。
+    /// 「停止」ボタンの有効・状態表示に使う。</summary>
+    void BusyChanged(bool turnRunning, int runningJobs);
 
     /// <summary>plan チェックリストの作成 / 更新。</summary>
     void PlanUpdated(PlanView plan);
@@ -56,6 +62,9 @@ public interface IWorkSection
 
     /// <summary>ツール呼び出しマーカー (<paramref name="failed"/>=回復した tool エラー)。</summary>
     void ToolMarker(string label, bool failed);
+
+    /// <summary>見出しに添える短い状態 (「待機中」「12/20 完了」「バックグラウンド」など)。空文字で消す。</summary>
+    void Note(string text);
 
     /// <summary>区画の完了。done/partial/failed + finding を見出しへ。</summary>
     void Complete(TaskOutcome status, string finding);

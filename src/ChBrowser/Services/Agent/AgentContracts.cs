@@ -49,13 +49,18 @@ public sealed record Limits(int MaxToolCalls, ScanBreadth ScanBreadth, bool Read
 public sealed record TaskSpec(string Id, string Goal, string ContextHint, Limits Limits, string UserRequest = "");
 
 /// <summary>Worker → Strategist に返すタスク結果。doc §2.3 / §4.7 (D12)。
-/// 生出力は含めず finding (報告) と evidenceIds (archive 参照 id) のみ。</summary>
+/// 生出力は含めず finding (報告) と evidenceIds (archive 参照 id) のみ。
+/// <see cref="Threads"/> は「アプリに一覧表示する候補のスレ」(Worker は画面を操作できないので、開くのは Strategist)。</summary>
 public sealed record TaskResult(
     string Id,
     TaskOutcome Status,
     string Finding,
     IReadOnlyList<string> EvidenceIds,
-    int ToolCallsUsed);
+    int ToolCallsUsed,
+    IReadOnlyList<ThreadRef>? Threads = null);
+
+/// <summary>アプリに表示する候補のスレ 1 件 (Worker の submit_result の threads)。</summary>
+public sealed record ThreadRef(string ThreadUrl, string Title, int PostCount);
 
 /// <summary>L1 ToolRuntime → Worker に返す正規化済みツール出力。doc §2.3 (D5)。
 /// 成功時 <see cref="NormalizedResult"/> + <see cref="ArchiveId"/>、失敗時 <see cref="StructuredError"/>。</summary>

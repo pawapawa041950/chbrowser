@@ -16,8 +16,12 @@
                                                         kind: 'text' | 'think' (html) / 'tool' (label, failed)
                                                         ch:   'work' | 'body' | 'sec:<id>'
     { type:'trunc', ch, keep }                         チャネル ch のセグメント idx>=keep を削除
-    { type:'section', id, title }                      作業エリアに区画 (dispatch_task) を作る
+    { type:'section', id, title, cancellable }         現在のバブルの作業エリアに区画 (dispatch_task) を作る
+                                                        (cancellable なら見出しに「中止」ボタン)
+    { type:'sectionNote', id, text }                   区画見出しに添える短い状態 (空なら消す)
     { type:'sectionDone', id, status, finding }        区画の見出しに状態アイコン + finding
+                                                        ※ 区画はバブル確定後 / 次のバブル開始後も更新され続けることがある
+                                                          (バックグラウンドの作業)。id は会話全体で一意。
     { type:'plan', items:[{text,done}] }               計画チェックリストの更新
     { type:'summary', text }                           作業エリア折りたたみバーの文言
     { type:'notice', text }                            非致命の注記 (中断 / 一部失敗) を本文に追記
@@ -25,6 +29,7 @@
     { type:'end' }                                     応答確定 (ストリーミングカーソル除去)
   JS → C# メッセージ:
     { type:'openExternal', url }                       バブル内リンクのクリック (= 既定ブラウザで開く要求)
+    { type:'cancelSection', id }                       区画の「中止」ボタン
     { type:'ready' }                                   シェル初期化完了
 -->
 <html lang="ja">
@@ -200,6 +205,16 @@
   /* dispatch_task 区画 */
   .msg.assistant .body .work-section { margin: 6px 0; }
   .msg.assistant .body .work-section-head { font-weight: 600; color: #4b5563; font-size: 0.92em; margin: 4px 0 2px; }
+  .msg.assistant .body .work-section-head .work-section-note { font-weight: normal; color: #888; }
+  .msg.assistant .body .work-section-cancel {
+    margin-left: 8px; padding: 0 6px;
+    font: inherit; font-size: 0.85em; font-weight: normal; line-height: 1.5;
+    color: #6b7280; background: #fff;
+    border: 1px solid #c8ccd4; border-radius: 3px;
+    cursor: pointer; vertical-align: baseline;
+  }
+  .msg.assistant .body .work-section-cancel:hover:not(:disabled) { color: #b42318; border-color: #e0a8a0; background: #fff6f5; }
+  .msg.assistant .body .work-section-cancel:disabled { cursor: default; color: #aaa; }
   .msg.assistant .body .work-section-find { color: #555; font-size: 0.9em; margin: 2px 0 6px; }
   .msg.assistant .body .plan { margin: 4px 0; font-size: 0.9em; color: #4b5563; }
   .msg.assistant .body .plan .plan-item { line-height: 1.5; }
@@ -234,8 +249,10 @@
 
   // 現在のアシスタントバブルの主要ノード
   var bubble = null, summaryEl = null, workBody = null, planEl = null, sectionsEl = null, finalEl = null, metricsEl = null;
+  // chSegs / sectionEls はバブルごとにリセットしない (work / body の分だけ begin() で捨てる)。
+  // 区画はバブル確定後もバックグラウンドの作業で更新され続けることがあり、id は C# 側で会話全体で一意。
   var chSegs = {};       // chId -> [segment node...]
-  var sectionEls = {};   // sectionId -> { root, body, head, find }
+  var sectionEls = {};   // sectionId -> { root, body, head, headText, cancelBtn, find, title, note, icon }
 
   // ---- autoscroll: 末尾に張り付くが、ユーザが上にスクロールしたら追従停止する ----
   var AT_BOTTOM_PX = 30;
@@ -288,7 +305,8 @@
     body.appendChild(details); body.appendChild(finalEl); body.appendChild(metricsEl);
     msg.appendChild(role); msg.appendChild(body); messages.appendChild(msg);
 
-    bubble = msg; chSegs = {}; sectionEls = {};
+    bubble = msg;
+    delete chSegs["work"]; delete chSegs["body"];   // sec:* は残す (古い区画が更新され続けるため)
     scrollToBottom();
   }
 
@@ -330,8 +348,11 @@
     }
   }
 
+  function isSectionCh(ch) { return !!ch && ch.indexOf("sec:") === 0; }
+
   function seg(m) {
-    if (!bubble) return;
+    // work / body は現在のバブルが要る。sec: はバブル確定後も (バックグラウンドの作業で) 更新できる。
+    if (!bubble && !isSectionCh(m.ch)) return;
     var cont = containerFor(m.ch); if (!cont) return;
     var arr = chSegs[m.ch] || (chSegs[m.ch] = []);
     var idx = m.idx | 0;
@@ -351,6 +372,7 @@
   }
 
   function trunc(m) {
+    if (!bubble && !isSectionCh(m.ch)) return;
     var cont = containerFor(m.ch); var arr = chSegs[m.ch];
     if (!cont || !arr) return;
     var keep = m.keep | 0;
@@ -360,22 +382,65 @@
     }
   }
 
+  // 区画見出しの文字列 (アイコン + タイトル + 注記) はここで 1 か所に組み立てる。
+  function renderSectionHead(s) {
+    s.headText.textContent = s.icon + " " + s.title;
+    if (s.note) {
+      var n = el("span", "work-section-note"); n.textContent = " — " + s.note;
+      s.headText.appendChild(n);
+    }
+  }
+
   function section(m) {
     if (!sectionsEl || sectionEls[m.id]) return;
     var root = el("div", "work-section");
-    var head = el("div", "work-section-head"); head.textContent = "▼ " + (m.title || "");
+    var head = el("div", "work-section-head");
+    var headText = el("span", "work-section-title");
+    head.appendChild(headText);
+    var cancelBtn = null;
+    if (m.cancellable) {
+      cancelBtn = el("button", "work-section-cancel");
+      cancelBtn.type = "button";
+      cancelBtn.textContent = "中止";
+      cancelBtn.title = "この作業を中止する";
+      (function (id, btn) {
+        btn.addEventListener("click", function (e) {
+          e.preventDefault(); e.stopPropagation();
+          if (btn.disabled) return;
+          btn.disabled = true; btn.textContent = "中止中…";
+          if (window.chrome && window.chrome.webview) {
+            window.chrome.webview.postMessage({ type: "cancelSection", id: id });
+          }
+        });
+      })(m.id, cancelBtn);
+      head.appendChild(cancelBtn);
+    }
     var body = el("div", "section-body");
     var find = el("div", "work-section-find"); find.style.display = "none";
     root.appendChild(head); root.appendChild(body); root.appendChild(find);
     sectionsEl.appendChild(root);
-    sectionEls[m.id] = { root: root, body: body, head: head, find: find, title: m.title || "" };
+    var s = { root: root, body: body, head: head, headText: headText, cancelBtn: cancelBtn, find: find,
+              title: m.title || "", note: "", icon: "▼" };
+    sectionEls[m.id] = s;
+    renderSectionHead(s);
     scrollToBottom();
+  }
+  function sectionNote(m) {
+    var s = sectionEls[m.id]; if (!s) return;
+    s.note = m.text || "";
+    renderSectionHead(s);
   }
   function sectionDone(m) {
     var s = sectionEls[m.id]; if (!s) return;
-    var icon = m.status === "done" ? "✓" : (m.status === "partial" ? "◐" : "✗");
-    s.head.textContent = icon + " " + s.title;
+    s.icon = m.status === "done" ? "✓" : (m.status === "partial" ? "◐" : "✗");
+    s.note = "";                       // 完了時は注記を消す
+    renderSectionHead(s);
+    if (s.cancelBtn) {                 // 中止ボタンも消す
+      if (s.cancelBtn.parentNode) s.cancelBtn.parentNode.removeChild(s.cancelBtn);
+      s.cancelBtn = null;
+    }
     if (m.finding) { s.find.style.display = ""; s.find.textContent = m.finding; }
+    delete chSegs["sec:" + m.id];      // 以後この区画のセグメントは来ない (C# 側もチャネルを外す)
     scrollToBottom();
   }
 
@@ -445,6 +510,7 @@
         case "seg":         seg(m); break;
         case "trunc":       trunc(m); break;
         case "section":     section(m); break;
+        case "sectionNote": sectionNote(m); break;
         case "sectionDone": sectionDone(m); break;
         case "plan":        plan(m); break;
         case "summary":     summary(m); break;

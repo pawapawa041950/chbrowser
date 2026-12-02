@@ -134,6 +134,12 @@ public partial class AiChatWindow : Window
                 var url = doc.RootElement.TryGetProperty("url", out var u) ? u.GetString() : null;
                 OpenExternal(url);
             }
+            else if (type == "cancelSection")
+            {
+                // 区画の「中止」ボタン (= その作業だけ中止する)
+                var id = doc.RootElement.TryGetProperty("id", out var i) ? i.GetString() : null;
+                if (!string.IsNullOrEmpty(id)) _vm.CancelSection(id);
+            }
         }
         catch (Exception ex)
         {

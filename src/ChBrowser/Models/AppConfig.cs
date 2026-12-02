@@ -102,9 +102,8 @@ public sealed record AppConfig
     /// <summary>(旧設定・移行用) Worker のコンテキストサイズ (トークン数)。0 = メイン LLM (<see cref="LlmContextSize"/>) を継承。</summary>
     public int WorkerContextSize { get; init; } = 0;
 
-    /// <summary>複数 Worker の並列実行を許可するか (D7)。既定 OFF (= 逐次・安全側)。
-    /// Strategist / Worker を同一ローカル LLM に向けている場合は競合するため OFF 推奨。
-    /// 別エンドポイントに分けている場合は ON で高速化。</summary>
+    /// <summary>(旧設定・未使用) 複数 Worker の並列実行を許可するか。古い config.json を読めるように残しているだけ。
+    /// 作業の同時実行数は今は LLM プロファイルの「同時実行数」で決まる。</summary>
     public bool AllowParallelWorkers { get; init; } = false;
 
     // ---- NG 判定 AI (攻撃的レスの自動非表示・AI エージェントとは別系統) ----

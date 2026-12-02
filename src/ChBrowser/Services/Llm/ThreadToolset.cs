@@ -470,6 +470,35 @@ public sealed class ThreadToolset : IAgentToolset
         }
     }
 
+    /// <summary>アプリの画面を操作するツールの名前。内蔵エージェントでは Worker には渡さず Strategist だけが呼ぶ
+    /// (同時に動く Worker が画面を取り合わないように。MCP にはこれまでどおり公開する)。</summary>
+    public static readonly IReadOnlySet<string> AppControlToolNames =
+        new HashSet<string>(StringComparer.Ordinal) { "open_thread_in_app", "open_board_in_app", "open_thread_list_in_app" };
+
+    /// <summary>エージェントのエンジンがレス本文をプロンプトに埋め込むための、スレ 1 本分の読み出し
+    /// (分割処理 map_thread・多観点 consult の素材)。<paramref name="threadUrl"/> が空ならアタッチ中のスレ。</summary>
+    public async Task<(AgentThreadData? Data, string? Error)> LoadThreadForAgentAsync(string? threadUrl, CancellationToken ct)
+    {
+        var args = string.IsNullOrWhiteSpace(threadUrl)
+            ? default
+            : JsonSerializer.SerializeToElement(new { thread_url = threadUrl });
+        try
+        {
+            var (ctx, err) = await ResolveContextAsync(args, ct).ConfigureAwait(false);
+            if (ctx is null) return (null, err);
+            var posts = new List<AgentPost>(ctx.Posts.Count);
+            foreach (var p in ctx.Posts)
+                posts.Add(new AgentPost(p.Number, p.Name, p.Id, p.DateText, CleanBody(p.Body), p.Ext?.ParentNumber));
+            var url = BbsRegistry.ResolveOrDefault(ctx.Board.Host).ThreadUrl(ctx.Board.Host, ctx.Board.DirectoryName, ctx.ThreadKey);
+            return (new AgentThreadData(ctx.Title, ctx.BoardName, url, posts), null);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            return (null, $"スレの読み込みに失敗: {ex.Message}");
+        }
+    }
+
     /// <summary>thread_url 引数 (= 文字列 / 無指定) から ThreadContext を解決する。
     /// 指定無し → attached を返す。指定あり → URL パース、attached と一致するなら attached、違うなら動的ロード。
     /// 解決不能なら (null, エラーメッセージ) を返す。</summary>
@@ -1726,3 +1755,9 @@ public sealed class ThreadToolset : IAgentToolset
     private static string ErrorJson(string message)
         => JsonSerializer.Serialize(new { error = message }, JsonOpts);
 }
+
+/// <summary>エージェントのエンジンに渡すレス 1 件 (本文はタグを除いた純テキスト)。<paramref name="Parent"/> は構造上の返信先 (reddit の親コメント)。</summary>
+public sealed record AgentPost(long Number, string Name, string Id, string Date, string Body, long? Parent);
+
+/// <summary>エージェントのエンジンに渡すスレ 1 本分 (<see cref="ThreadToolset.LoadThreadForAgentAsync"/>)。</summary>
+public sealed record AgentThreadData(string Title, string BoardName, string ThreadUrl, IReadOnlyList<AgentPost> Posts);

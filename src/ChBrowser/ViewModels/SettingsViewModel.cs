@@ -44,7 +44,6 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private int    _timeoutSec            = 30;
     // AI エージェント (3 レイヤー・doc/ai-agent-design.md)。メインモデルは Llm* (AI モデル) を流用。
     [ObservableProperty] private bool   _separateWorkerModel    = false;
-    [ObservableProperty] private bool   _allowParallelWorkers   = false;
     // NG 判定 AI (攻撃的レスの自動非表示・AI エージェントとは別系統)
     /// <summary>(旧設定・画面には出さない) NG 判定の同時実行数。今は LLM プロファイルの同時実行数を使う。移行元として config.json に残すため持ち回る。</summary>
     [ObservableProperty] private int    _ngAiConcurrency        = 4;
@@ -472,7 +471,6 @@ public sealed partial class SettingsViewModel : ObservableObject
         TimeoutSec                   = initial.TimeoutSec;
         EddiAuthToken                = initial.PostAuthTokens is { } authTokens && authTokens.TryGetValue("eddi", out var eddiToken) ? eddiToken : "";
         SeparateWorkerModel          = initial.SeparateWorkerModel;
-        AllowParallelWorkers         = initial.AllowParallelWorkers;
         NgAiConcurrency              = initial.NgAiConcurrency;
         NgAiDisableReasoning         = initial.NgAiDisableReasoning;
         TranslateConcurrency         = initial.TranslateConcurrency;
@@ -650,7 +648,6 @@ public sealed partial class SettingsViewModel : ObservableObject
         ImageTranslateLlmProfileId  = ImageTranslateLlmProfileId ?? "",
         NgAiEnabled                 = NgAiEnabled,
         SeparateWorkerModel         = SeparateWorkerModel,
-        AllowParallelWorkers        = AllowParallelWorkers,
         NgAiConcurrency             = NgAiConcurrency,
         NgAiDisableReasoning        = NgAiDisableReasoning,
         TranslateConcurrency        = Math.Clamp(TranslateConcurrency, 1, 16),
