@@ -384,7 +384,7 @@ public sealed class Worker
             sb.Append("\n# 文脈ヒント (Strategist から)\n").Append(spec.ContextHint).Append('\n');
         sb.Append("\n# 制約\n")
           .Append($"- ツール呼び出しは最大 {System.Math.Max(1, spec.Limits.MaxToolCalls)} 回。各ツール結果の末尾に残り回数が付く。\n")
-          .Append("- 終わったら submit_result を呼ぶ (status と finding は必須。finding の書き方は system の「報告」に従う)。\n");
+          .Append("- 終わったら submit_result を呼ぶ (status と finding は必須。finding の書き方は system の「報告」と「回答の絞り方」に従う。必要な情報だけを簡潔に)。\n");
         return sb.ToString();
     }
 
@@ -470,7 +470,7 @@ public sealed class Worker
                     finding = new
                     {
                         type        = "string",
-                        description = "報告 (日本語)。結論と答えの材料・根拠 (レス番号 / スレ URL / 短い引用)・未達ならその理由。" +
+                        description = "報告 (日本語)。結論と答えの材料・根拠 (レス番号 / スレ URL)・未達ならその理由。必要な情報だけを簡潔に書き、レスの本文は写さない。" +
                                       "長さは内容に見合う量 (目安 200〜1500 字)。",
                     },
                     threads = new
@@ -511,6 +511,16 @@ public sealed class Worker
     private static string ErrorJson(string message)
         => JsonSerializer.Serialize(new { error = message }, JsonOpts);
 
+    /// <summary>Worker 側の担当すべて (タスク実行・分割処理・統合・多観点の指摘役) の system プロンプトに固定で付ける、回答を絞る規則。
+    /// Strategist がどんな指示を書いても効くように、指示の文面ではなく担当側の規則として持つ。</summary>
+    public const string ConciseRule =
+        "# 回答の絞り方 (必ず守る)\n" +
+        "- 依頼に答えるのに必要な情報だけを書く。関係の薄い話題・同じ内容の繰り返し・自分の作業手順の説明・前置きや結びは書かない。\n" +
+        "- レスの本文を写さない。内容は自分の言葉で短く言い換え、出どころはレス番号 (>>N) で示す。" +
+        "引用するのは言い回しそのものが答えに必要なときだけで、1 か所につき 1 文まで。\n" +
+        "- 同じ趣旨のレスは 1 行にまとめて番号を並べる (例: 「〜という意見が多い (>>12 >>30 >>41)」)。レスを 1 件ずつ順に説明しない。\n" +
+        "- 重要な点から順に、簡潔に書く。細部は答えに必要な分だけ残す。";
+
     /// <summary>Worker の既定 system プロンプト。engine がスレの状況などの背景を後ろに付けて使う。</summary>
     public const string DefaultSystemPrompt =
         "あなたは掲示板ブラウザ内蔵 AI のタスク実行担当 (Worker) です。Strategist から渡された 1 つのタスクだけを、ツールを使って遂行し、結果を報告します。" +
@@ -537,9 +547,10 @@ public sealed class Worker
         "\n" +
         "# 報告 (submit_result の finding)\n" +
         "Strategist はあなたの finding だけを見てユーザへの回答を書く (ツール結果の原文は見えない)。次を具体的に書くこと:\n" +
-        "- 結論と答えの材料: 要約・説明のタスクなら要約本文そのもの。話題・意見の傾向・数字・固有名詞は省かずに書く。\n" +
-        "- 根拠: レス番号・スレのタイトルと URL・短い引用。\n" +
+        "- 結論と答えの材料: 要約・説明のタスクなら要約本文そのもの。答えに必要な話題・意見の傾向・数字・固有名詞は具体的に書く。\n" +
+        "- 根拠: レス番号・スレのタイトルと URL (引用は必要なときだけ)。\n" +
         "- 見せるべきスレを threads に入れた場合: 何のスレを何件入れたか。\n" +
         "- 未達 (partial / failed) の場合: 理由と、調べられなかった範囲。\n" +
-        "長さは内容に見合う量 (目安 200〜1500 字)。推測は推測と明記する。";
+        "長さは内容に見合う量 (目安 200〜1500 字)。推測は推測と明記する。\n" +
+        "\n" + ConciseRule;
 }
