@@ -115,12 +115,12 @@ public sealed partial class AiChatViewModel : IAgentHost
 
     void IAgentHost.RollbackWork(int checkpoint) => Streamer.RollbackWork(checkpoint);
 
-    IWorkSection IAgentHost.BeginWorkSection(string title, Action? cancel)
+    IWorkSection IAgentHost.BeginWorkSection(string title, Action? cancel, bool collapseWhenDone)
     {
         var id = "s" + (++_hostSectionCounter);
         _hostSectionsBegun++;
         if (cancel is not null) _hostSectionCancels[id] = cancel;
-        Streamer.BeginSection(id, title, cancellable: cancel is not null);
+        Streamer.BeginSection(id, title, cancellable: cancel is not null, collapseWhenDone: collapseWhenDone);
         HostUpdateSummary(false);
         return new HostWorkSection(this, id, _hostBubbleGen);
     }

@@ -60,9 +60,9 @@ public sealed class Strategist
     private const int MaxRounds   = 32;  // Strategist ターンの安全上限
     private const int MaxDispatch = 3;   // 同一 task id の再委譲上限 (D9)
     private const int HeavyToolCallThreshold = 150; // 1 依頼の累積コミット予算がこれ以上で heavy (D11/D12)。横断 (many=64) 2 本までは確認なし
-    private const int MapHeavyChunks = 40;  // 分割処理の区間数 (= LLM 呼び出し回数) がこれを超えたら実行前に確認
-    private const int MaxEachItems   = 12;  // dispatch_each の対象数の上限
-    private const int DefaultChunkSize = 50;
+    private const int MapHeavyPosts = 2000; // 分割処理の対象レス数がこれを超えたら実行前に確認 (区間の大きさは枠の数で変わるので、量はレス数で測る)
+    /// <summary>dispatch_each の対象数の上限 (Worker 側の枠が多ければその数まで。12〜32)。</summary>
+    private int MaxEachItems => System.Math.Clamp(_llm.WorkerSlots, 12, 32);
 
     private sealed record PlanItem(string Id, string Goal, string Hint, Limits Limits);
 
@@ -611,8 +611,8 @@ public sealed class Strategist
     private async Task<(List<AgentJob>? Jobs, string? Error)> StartMapAsync(JsonElement args, string argsJson, CancellationToken ct)
     {
         var instruction = TryStr(args, "instruction") ?? "";
-        if (string.IsNullOrWhiteSpace(instruction)) return (null, ErrorJson("instruction が空です (各区間でやることを書く)"));
-        var chunkSize = TryInt(args, "chunk_size") ?? DefaultChunkSize;
+        if (string.IsNullOrWhiteSpace(instruction)) return (null, ErrorJson("instruction が空です (各まとまりでやることを書く)"));
+        var chunkSize = TryInt(args, "chunk_size") ?? 0;   // 0 = 自動 (枠の数とレス数から決める)
 
         var (plan, error) = await _ops.PrepareMapAsync(_runtime.Thread, TryStr(args, "thread_url"), instruction, chunkSize,
                                                        TryLong(args, "start"), TryLong(args, "end"), ct).ConfigureAwait(true);
@@ -620,22 +620,25 @@ public sealed class Strategist
 
         // 重さ = LLM 呼び出しの回数 (区間数)。多ければ実行前に確認を取る
         var chunks = plan.Chunks.Count;
-        if (chunks > MapHeavyChunks && !_heavyConfirmed)
+        if (plan.TotalPosts > MapHeavyPosts && !_heavyConfirmed)
             return (null, JsonOut(new
             {
                 error       = "heavy_gate",
-                instruction = $"重い作業です (スレ {plan.TotalPosts} レスを {chunks} 区間に分け、LLM を約 {chunks} 回呼びます)。" +
+                instruction = $"重い作業です (スレ {plan.TotalPosts} レスを {chunks} のまとまりに分け、LLM を約 {chunks} 回呼びます)。" +
                               "実行の前に ask_user で A=そのまま実施 / B=範囲を絞る (start / end) / C=別案 を提示して確認を取ってください。",
                 llm_calls   = chunks,
             }));
 
         AgentJob? self = null;
-        var section = _host.BeginWorkSection($"分割処理 ({chunks} 区間): {instruction}", () => { if (self is not null) _jobs.Cancel(self); });
+        var section = _host.BeginWorkSection($"分割処理 ({chunks} まとまり): {instruction}", () => { if (self is not null) _jobs.Cancel(self); });
         _committedBudget += chunks;
         var userRequest = _currentUserText;
         self = _jobs.Start(_jobs.NextId(), "map", "分割処理: " + instruction, chunks, section.Note, async (job, jct) =>
         {
-            var (result, shrink) = await _ops.RunMapAsync(plan, section, userRequest, argsJson, jct).ConfigureAwait(true);
+            var (result, shrink) = await _ops.RunMapAsync(
+                plan, section,
+                title => _host.BeginWorkSection(title, () => { if (self is not null) _jobs.Cancel(self); }, collapseWhenDone: true),
+                userRequest, argsJson, jct).ConfigureAwait(true);
             return (WithHead(result, job.Id, null), shrink);
         });
         return (new List<AgentJob> { self }, null);
@@ -896,17 +899,18 @@ public sealed class Strategist
                 },
                 required = new[] { "goal", "items" },
             }),
-            Fn("map_thread", "大きなスレ全体 (または範囲) を区間に分け、区間ごとに同じ指示を同時に実行して、区間順の結果を受け取る (最後の統合はあなたが行う)。" +
-                             "スレ全体の要約・論点整理・特定の話題を全部拾う等に使う。レスの本文はアプリが各区間に渡すので Worker の読み取りは要らない。", new
+            Fn("map_thread", "大きなスレ全体 (または範囲) を話題のまとまりに分け、まとまりごとに同じ指示を同時に実行して結果を受け取る (最後の統合はあなたが行う)。" +
+                             "分け方: 返信でつながったレスは 1 本のツリーとしてまとめ、返信の無い単発レスは数十件ずつ束ねる (話が途中で切れない)。" +
+                             "スレ全体の要約・論点整理・特定の話題を全部拾う等に使う。レスの本文はアプリが各まとまりに渡すので Worker の読み取りは要らない。", new
             {
                 type = "object",
                 properties = new
                 {
-                    instruction = new { type = "string", description = "各区間でやること (例: 「話題と主な意見を、根拠のレス番号つきで抜き出す」)。" },
+                    instruction = new { type = "string", description = "各まとまりでやること (例: 「話題と主な意見を、根拠のレス番号つきで抜き出す」)。" },
                     thread_url  = new { type = "string", description = "対象スレの URL (省略時は今のスレ)。" },
                     start       = new { type = "integer", description = "範囲を絞るときの開始レス番号 (省略時は最初から)。" },
                     end         = new { type = "integer", description = "範囲を絞るときの終了レス番号 (省略時は最後まで)。" },
-                    chunk_size  = new { type = "integer", description = $"1 区間のレス数 (既定 {DefaultChunkSize}。長文が多いスレはアプリが自動で減らす)。" },
+                    chunk_size  = new { type = "integer", description = "単発レスを束ねる件数。通常は省略 (アプリが、同時に実行できる数とレス数から 20〜50 の範囲で決める)。ツリーの分け方には影響しない。" },
                     background,
                 },
                 required = new[] { "instruction" },

@@ -51,10 +51,10 @@ public sealed class TranscriptStreamer
     }
 
     /// <summary>区画を開く。<paramref name="cancellable"/> なら JS 側が見出しに「中止」ボタンを付ける。</summary>
-    public void BeginSection(string id, string title, bool cancellable = false)
+    public void BeginSection(string id, string title, bool cancellable = false, bool collapseWhenDone = false)
     {
         Ch("sec:" + id); // チャネルを確保 (空でも存在させる)
-        _send(new { type = "section", id, title, cancellable });
+        _send(new { type = "section", id, title, cancellable, collapse = collapseWhenDone });
     }
 
     /// <summary>区画見出しに添える短い状態 (空文字で消す)。即時送出。</summary>

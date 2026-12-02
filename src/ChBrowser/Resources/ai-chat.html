@@ -16,7 +16,7 @@
                                                         kind: 'text' | 'think' (html) / 'tool' (label, failed)
                                                         ch:   'work' | 'body' | 'sec:<id>'
     { type:'trunc', ch, keep }                         チャネル ch のセグメント idx>=keep を削除
-    { type:'section', id, title, cancellable }         現在のバブルの作業エリアに区画 (dispatch_task) を作る
+    { type:'section', id, title, cancellable, collapse }         現在のバブルの作業エリアに区画 (dispatch_task) を作る
                                                         (cancellable なら見出しに「中止」ボタン)
     { type:'sectionNote', id, text }                   区画見出しに添える短い状態 (空なら消す)
     { type:'sectionDone', id, status, finding }        区画の見出しに状態アイコン + finding
@@ -420,7 +420,15 @@
     root.appendChild(head); root.appendChild(body); root.appendChild(find);
     sectionsEl.appendChild(root);
     var s = { root: root, body: body, head: head, headText: headText, cancelBtn: cancelBtn, find: find,
-              title: m.title || "", note: "", icon: "▼" };
+              title: m.title || "", note: "", icon: "▼", collapse: !!m.collapse };
+    if (s.collapse) {
+      // 完了したら本文を畳む区画 (分割処理の区間など)。見出しを押すと開閉できる
+      headText.style.cursor = "pointer";
+      headText.title = "押すと本文を開閉";
+      headText.addEventListener("click", function () {
+        body.style.display = body.style.display === "none" ? "" : "none";
+      });
+    }
     sectionEls[m.id] = s;
     renderSectionHead(s);
     scrollToBottom();
@@ -435,6 +443,7 @@
     s.icon = m.status === "done" ? "✓" : (m.status === "partial" ? "◐" : "✗");
     s.note = "";                       // 完了時は注記を消す
     renderSectionHead(s);
+    if (s.collapse) s.body.style.display = "none";
     if (s.cancelBtn) {                 // 中止ボタンも消す
       if (s.cancelBtn.parentNode) s.cancelBtn.parentNode.removeChild(s.cancelBtn);
       s.cancelBtn = null;

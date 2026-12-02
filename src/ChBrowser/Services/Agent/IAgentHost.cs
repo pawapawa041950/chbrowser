@@ -28,8 +28,9 @@ public interface IAgentHost
 
     /// <summary>作業 1 件 (Worker のタスク・分割処理・多観点の 1 案) = 折りたたみ区画を開く (並列で複数可)。
     /// 区画はバブルを閉じた後も更新され続けることがある (バックグラウンドで続く作業)。
-    /// <paramref name="cancel"/> を渡すと、区画に「中止」の操作が付く。</summary>
-    IWorkSection BeginWorkSection(string title, System.Action? cancel = null);
+    /// <paramref name="cancel"/> を渡すと、区画に「中止」の操作が付く。
+    /// <paramref name="collapseWhenDone"/> なら、完了したら本文を畳む (見出しを押すと開く。分割処理の区間のように数が多い区画用)。</summary>
+    IWorkSection BeginWorkSection(string title, System.Action? cancel = null, bool collapseWhenDone = false);
 
     /// <summary>エンジンの稼働状況が変わった (ターンの開始 / 終了、バックグラウンドの作業の増減)。
     /// 「停止」ボタンの有効・状態表示に使う。</summary>

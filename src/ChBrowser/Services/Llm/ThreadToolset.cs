@@ -486,9 +486,18 @@ public sealed class ThreadToolset : IAgentToolset
         {
             var (ctx, err) = await ResolveContextAsync(args, ct).ConfigureAwait(false);
             if (ctx is null) return (null, err);
+            // 返信先 (from -> target[])。被アンカーマップ (target -> from[]) を逆にする
+            var replyTo = new Dictionary<long, List<long>>();
+            foreach (var (target, froms) in ctx.InboundAnchors)
+                foreach (var from in froms)
+                {
+                    if (!replyTo.TryGetValue(from, out var l)) replyTo[from] = l = new List<long>();
+                    l.Add(target);
+                }
             var posts = new List<AgentPost>(ctx.Posts.Count);
             foreach (var p in ctx.Posts)
-                posts.Add(new AgentPost(p.Number, p.Name, p.Id, p.DateText, CleanBody(p.Body), p.Ext?.ParentNumber));
+                posts.Add(new AgentPost(p.Number, p.Name, p.Id, p.DateText, CleanBody(p.Body), p.Ext?.ParentNumber,
+                                        replyTo.TryGetValue(p.Number, out var targets) ? targets : null));
             var url = BbsRegistry.ResolveOrDefault(ctx.Board.Host).ThreadUrl(ctx.Board.Host, ctx.Board.DirectoryName, ctx.ThreadKey);
             return (new AgentThreadData(ctx.Title, ctx.BoardName, url, posts), null);
         }
@@ -1756,8 +1765,9 @@ public sealed class ThreadToolset : IAgentToolset
         => JsonSerializer.Serialize(new { error = message }, JsonOpts);
 }
 
-/// <summary>エージェントのエンジンに渡すレス 1 件 (本文はタグを除いた純テキスト)。<paramref name="Parent"/> は構造上の返信先 (reddit の親コメント)。</summary>
-public sealed record AgentPost(long Number, string Name, string Id, string Date, string Body, long? Parent);
+/// <summary>エージェントのエンジンに渡すレス 1 件 (本文はタグを除いた純テキスト)。<paramref name="Parent"/> は構造上の返信先 (reddit の親コメント)。
+/// <paramref name="ReplyTo"/> はスレ表示と同じ規則で求めた返信先すべて (本文のアンカー・構造上の親・引用文の引用先)。無ければ null。</summary>
+public sealed record AgentPost(long Number, string Name, string Id, string Date, string Body, long? Parent, IReadOnlyList<long>? ReplyTo = null);
 
 /// <summary>エージェントのエンジンに渡すスレ 1 本分 (<see cref="ThreadToolset.LoadThreadForAgentAsync"/>)。</summary>
 public sealed record AgentThreadData(string Title, string BoardName, string ThreadUrl, IReadOnlyList<AgentPost> Posts);
